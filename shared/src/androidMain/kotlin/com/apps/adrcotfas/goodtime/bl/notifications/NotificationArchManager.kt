@@ -53,6 +53,8 @@ import goodtime_productivity.shared.generated.resources.settings_productivity_re
 import goodtime_productivity.shared.generated.resources.stats_break
 import goodtime_productivity.shared.generated.resources.stats_focus
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getString
 import java.time.Duration
@@ -60,10 +62,14 @@ import java.time.Duration
 class NotificationArchManager(
     private val context: Context,
     private val activityClass: Class<*>,
-    coroutineScope: CoroutineScope,
+    private val coroutineScope: CoroutineScope,
 ) {
     private val notificationManager: NotificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private var blinkJob: Job? = null
+    private var blinkPhase: Boolean = false
+    private var lastTimerData: DomainTimerData? = null
 
     init {
         coroutineScope.launch {
@@ -73,6 +79,88 @@ class NotificationArchManager(
     }
 
     suspend fun buildInProgressNotification(data: DomainTimerData): Notification {
+        lastTimerData = data
+
+        val isFocus = data.runtime.type.isFocus
+        val isPaused = data.runtime.state == TimerState.PAUSED
+        val isIdleOrInactive = !data.isRunning && !isPaused
+        val shouldBlink = isPaused || isIdleOrInactive || !isFocus
+
+        syncBlinkLoop(data, shouldBlink)
+
+        val rawLabel = getString(if (isFocus) Res.string.stats_focus else Res.string.stats_break)
+        val statusWord =
+            when {
+                isPaused -> "PAUSADO"
+                isIdleOrInactive -> "PARADO"
+                !isFocus -> "DESCANSO"
+                else -> "FOCO"
+            }
+
+        val stateText = "$statusWord • $rawLabel"
+
+        val smallIconRes =
+            when {
+                isPaused -> if (blinkPhase) android.R.drawable.ic_media_pause else android.R.drawable.ic_dialog_alert
+                isIdleOrInactive -> if (blinkPhase) android.R.drawable.ic_media_play else android.R.drawable.ic_lock_idle_alarm
+                !isFocus -> if (blinkPhase) android.R.drawable.ic_popup_reminder else R.drawable.ic_break
+                else -> R.drawable.ic_status_goodtime
+            }
+
+        return NotificationCompat
+            .Builder(context, MAIN_CHANNEL_ID)
+            .apply {
+                setSmallIcon(smallIconRes)
+                setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                setContentIntent(createOpenActivityIntent(activityClass))
+                setOngoing(true)
+                setRequestPromotedOngoing(true)
+                setOnlyAlertOnce(true)
+                setSilent(true)
+                setAutoCancel(false)
+                when {
+                    Build.VERSION.SDK_INT >= 37 -> setMetricTimer(data, stateText, statusWord)
+                    Build.VERSION.SDK_INT < 36 -> setCustomViewTimer(data, stateText, statusWord)
+                    else -> setChronometerTimer(data, stateText, statusWord)
+                }
+                inProgressActions(data).forEach { addAction(it) }
+            }.build()
+    }
+
+    private fun syncBlinkLoop(
+        data: DomainTimerData,
+        shouldBlink: Boolean,
+    ) {
+        if (!shouldBlink) {
+            blinkJob?.cancel()
+            blinkJob = null
+            blinkPhase = false
+            return
+        }
+
+        if (blinkJob?.isActive == true) return
+
+        blinkJob =
+            coroutineScope.launch {
+                while (true) {
+                    delay(1500L)
+                    val current = lastTimerData ?: data
+                    val stillPaused = current.runtime.state == TimerState.PAUSED
+                    val stillIdle = !current.isRunning && !stillPaused
+                    val stillBreak = !current.runtime.type.isFocus
+                    if (!stillPaused && !stillIdle && !stillBreak) {
+                        blinkPhase = false
+                        break
+                    }
+                    blinkPhase = !blinkPhase
+                    val updatedNotification = buildInProgressNotificationInternal(current)
+                    notificationManager.notify(IN_PROGRESS_NOTIFICATION_ID, updatedNotification)
+                }
+            }
+    }
+
+    private suspend fun buildInProgressNotificationInternal(data: DomainTimerData): Notification {
         val isFocus = data.runtime.type.isFocus
         val isPaused = data.runtime.state == TimerState.PAUSED
         val isIdleOrInactive = !data.isRunning && !isPaused
@@ -90,9 +178,9 @@ class NotificationArchManager(
 
         val smallIconRes =
             when {
-                isPaused -> android.R.drawable.ic_media_pause
-                isIdleOrInactive -> android.R.drawable.ic_media_play
-                !isFocus -> android.R.drawable.ic_popup_reminder
+                isPaused -> if (blinkPhase) android.R.drawable.ic_media_pause else android.R.drawable.ic_dialog_alert
+                isIdleOrInactive -> if (blinkPhase) android.R.drawable.ic_media_play else android.R.drawable.ic_lock_idle_alarm
+                !isFocus -> if (blinkPhase) android.R.drawable.ic_popup_reminder else R.drawable.ic_break
                 else -> R.drawable.ic_status_goodtime
             }
 
@@ -196,6 +284,9 @@ class NotificationArchManager(
         data: DomainTimerData,
         withActions: Boolean,
     ) {
+        blinkJob?.cancel()
+        blinkJob = null
+        blinkPhase = false
         val isFocus = finishedType.isFocus
         val builder =
             NotificationCompat.Builder(context, MAIN_CHANNEL_ID).apply {
@@ -232,6 +323,9 @@ class NotificationArchManager(
     }
 
     fun clearInProgressNotification() {
+        blinkJob?.cancel()
+        blinkJob = null
+        blinkPhase = false
         notificationManager.cancel(IN_PROGRESS_NOTIFICATION_ID)
     }
 

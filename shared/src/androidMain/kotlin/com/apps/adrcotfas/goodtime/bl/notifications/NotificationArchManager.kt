@@ -108,14 +108,6 @@ class NotificationArchManager(
                 setOnlyAlertOnce(true)
                 setSilent(true)
                 setAutoCancel(false)
-                setContentText(
-                    when {
-                        isPaused -> "PAUSADO: dê play para voltar a contar o tempo"
-                        isIdleOrInactive -> "PARADO: aguardando play para iniciar"
-                        !isFocus -> "DESCANSO: pausa / cafezinho em andamento"
-                        else -> "FOCO: cronômetro rodando"
-                    },
-                )
                 when {
                     Build.VERSION.SDK_INT >= 37 -> setMetricTimer(data, stateText, statusWord)
                     Build.VERSION.SDK_INT < 36 -> setCustomViewTimer(data, stateText, statusWord)

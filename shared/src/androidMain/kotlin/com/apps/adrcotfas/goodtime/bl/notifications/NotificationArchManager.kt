@@ -74,11 +74,14 @@ class NotificationArchManager(
 
     suspend fun buildInProgressNotification(data: DomainTimerData): Notification {
         val isFocus = data.runtime.type.isFocus
-        val stateText = getString(if (isFocus) Res.string.stats_focus else Res.string.stats_break)
+        val baseStateText = getString(if (isFocus) Res.string.stats_focus else Res.string.stats_break)
+        val stateText = if (data.isRunning) baseStateText else "[PAUSADO] $baseStateText"
+        val activeIcon = if (isFocus) R.drawable.ic_status_goodtime else R.drawable.ic_break
+        val smallIconRes = if (data.isRunning) activeIcon else android.R.drawable.ic_media_pause
         return NotificationCompat
             .Builder(context, MAIN_CHANNEL_ID)
             .apply {
-                setSmallIcon(if (isFocus) R.drawable.ic_status_goodtime else R.drawable.ic_break)
+                setSmallIcon(smallIconRes)
                 setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 setContentIntent(createOpenActivityIntent(activityClass))

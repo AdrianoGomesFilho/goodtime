@@ -74,10 +74,28 @@ class NotificationArchManager(
 
     suspend fun buildInProgressNotification(data: DomainTimerData): Notification {
         val isFocus = data.runtime.type.isFocus
-        val baseStateText = getString(if (isFocus) Res.string.stats_focus else Res.string.stats_break)
-        val stateText = if (data.isRunning) baseStateText else "[PAUSADO] $baseStateText"
-        val activeIcon = if (isFocus) R.drawable.ic_status_goodtime else R.drawable.ic_break
-        val smallIconRes = if (data.isRunning) activeIcon else android.R.drawable.ic_media_pause
+        val isPaused = data.runtime.state == TimerState.PAUSED
+        val isIdleOrInactive = !data.isRunning && !isPaused
+
+        val rawLabel = getString(if (isFocus) Res.string.stats_focus else Res.string.stats_break)
+        val statusWord =
+            when {
+                isPaused -> "PAUSADO"
+                isIdleOrInactive -> "PARADO"
+                !isFocus -> "DESCANSO"
+                else -> "FOCO"
+            }
+
+        val stateText = "$statusWord • $rawLabel"
+
+        val smallIconRes =
+            when {
+                isPaused -> android.R.drawable.ic_media_pause
+                isIdleOrInactive -> android.R.drawable.ic_media_play
+                !isFocus -> android.R.drawable.ic_popup_reminder
+                else -> R.drawable.ic_status_goodtime
+            }
+
         return NotificationCompat
             .Builder(context, MAIN_CHANNEL_ID)
             .apply {
@@ -90,10 +108,18 @@ class NotificationArchManager(
                 setOnlyAlertOnce(true)
                 setSilent(true)
                 setAutoCancel(false)
+                setContentText(
+                    when {
+                        isPaused -> "PAUSADO: dê play para voltar a contar o tempo"
+                        isIdleOrInactive -> "PARADO: aguardando play para iniciar"
+                        !isFocus -> "DESCANSO: pausa / cafezinho em andamento"
+                        else -> "FOCO: cronômetro rodando"
+                    },
+                )
                 when {
-                    Build.VERSION.SDK_INT >= 37 -> setMetricTimer(data, stateText)
-                    Build.VERSION.SDK_INT < 36 -> setCustomViewTimer(data, stateText)
-                    else -> setChronometerTimer(data, stateText)
+                    Build.VERSION.SDK_INT >= 37 -> setMetricTimer(data, stateText, statusWord)
+                    Build.VERSION.SDK_INT < 36 -> setCustomViewTimer(data, stateText, statusWord)
+                    else -> setChronometerTimer(data, stateText, statusWord)
                 }
                 inProgressActions(data).forEach { addAction(it) }
             }.build()
@@ -103,6 +129,7 @@ class NotificationArchManager(
     private fun NotificationCompat.Builder.setMetricTimer(
         data: DomainTimerData,
         stateText: String,
+        statusWord: String,
     ) {
         val format = NotificationCompat.Metric.TimeDifference.FORMAT_CHRONOMETER
         val timeAtPause = Duration.ofMillis(data.runtime.timeAtPause)
@@ -114,16 +141,17 @@ class NotificationArchManager(
                 else -> NotificationCompat.Metric.TimeDifference.forStopwatch(data.runningChronometerBase, format)
             }
         setStyle(NotificationCompat.MetricStyle().addMetric(NotificationCompat.Metric(value, stateText)).setCriticalMetric(0))
-        setContentTitle(if (data.label.isDefault()) context.applicationInfo.loadLabel(context.packageManager) else data.getLabelName())
+        setContentTitle(stateText)
         setShowWhen(false)
         if (!data.isRunning) {
-            setShortCriticalText(formatMillisToTime(data.runtime.timeAtPause))
+            setShortCriticalText("$statusWord ${formatMillisToTime(data.runtime.timeAtPause)}")
         }
     }
 
     private fun NotificationCompat.Builder.setCustomViewTimer(
         data: DomainTimerData,
         stateText: String,
+        statusWord: String,
     ) {
         val view =
             RemoteViews(context.packageName, R.layout.notification_timer).apply {
@@ -131,7 +159,7 @@ class NotificationArchManager(
                 setChronometer(R.id.notification_chronometer, data.chronometerBase(), null, data.isRunning)
                 setChronometerCountDown(R.id.notification_chronometer, data.isCurrentSessionCountdown())
                 if (!data.isRunning) {
-                    setTextViewText(R.id.notification_chronometer, formatMillisToTime(data.runtime.timeAtPause))
+                    setTextViewText(R.id.notification_chronometer, "$statusWord ${formatMillisToTime(data.runtime.timeAtPause)}")
                 }
             }
         setContentTitle(stateText)
@@ -144,6 +172,7 @@ class NotificationArchManager(
     private fun NotificationCompat.Builder.setChronometerTimer(
         data: DomainTimerData,
         stateText: String,
+        statusWord: String,
     ) {
         setContentTitle(stateText)
         setSubText(data.labelSubText())
@@ -152,7 +181,7 @@ class NotificationArchManager(
             setChronometerCountDown(data.isCurrentSessionCountdown())
             setWhen(System.currentTimeMillis() + data.runningChronometerBase - SystemClock.elapsedRealtime())
         } else {
-            setShortCriticalText(formatMillisToTime(data.runtime.timeAtPause))
+            setShortCriticalText("$statusWord ${formatMillisToTime(data.runtime.timeAtPause)}")
         }
     }
 

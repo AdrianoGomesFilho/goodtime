@@ -67,9 +67,14 @@ class NotificationArchManager(
     private val notificationManager: NotificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    private enum class PopupReason { IDLE_STOPPED, RESUME_READY }
+
     private var blinkJob: Job? = null
     private var blinkPhase: Boolean = false
     private var lastTimerData: DomainTimerData? = null
+
+    private var popupJob: Job? = null
+    private var activePopupReason: PopupReason? = null
 
     init {
         coroutineScope.launch {
@@ -85,6 +90,11 @@ class NotificationArchManager(
         val isPaused = data.runtime.state == TimerState.PAUSED
         val isIdleOrInactive = !data.isRunning && !isPaused
         val shouldBlink = isPaused || isIdleOrInactive || !isFocus
+
+        when {
+            isIdleOrInactive -> syncPopupLoop(PopupReason.IDLE_STOPPED, IDLE_POPUP_INTERVAL_MS)
+            data.isRunning -> cancelPopupLoop()
+        }
 
         syncBlinkLoop(data, shouldBlink)
 
@@ -158,6 +168,60 @@ class NotificationArchManager(
                     notificationManager.notify(IN_PROGRESS_NOTIFICATION_ID, updatedNotification)
                 }
             }
+    }
+
+    private fun syncPopupLoop(
+        reason: PopupReason,
+        intervalMillis: Long,
+    ) {
+        if (activePopupReason == reason && popupJob?.isActive == true) return
+
+        popupJob?.cancel()
+        activePopupReason = reason
+
+        popupJob =
+            coroutineScope.launch {
+                while (true) {
+                    showRecurringPopup(reason)
+                    delay(intervalMillis)
+                }
+            }
+    }
+
+    private fun cancelPopupLoop(reason: PopupReason? = null) {
+        if (reason != null && activePopupReason != reason) return
+        popupJob?.cancel()
+        popupJob = null
+        activePopupReason = null
+        notificationManager.cancel(POPUP_ALERT_NOTIFICATION_ID)
+    }
+
+    private suspend fun showRecurringPopup(reason: PopupReason) {
+        val (title, body) =
+            when (reason) {
+                PopupReason.IDLE_STOPPED ->
+                    getString(Res.string.settings_productivity_reminder_title) to
+                        "Timer parado — toque para retomar ou iniciar uma sessão."
+                PopupReason.RESUME_READY ->
+                    getString(Res.string.main_continue) to
+                        "Pausa concluída — pronto para retomar?"
+            }
+
+        val notification =
+            NotificationCompat
+                .Builder(context, REMINDER_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_status_goodtime)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(createOpenActivityIntent(activityClass))
+                .setAutoCancel(true)
+                .setShowWhen(false)
+                .setContentTitle(title)
+                .setContentText(body)
+                .build()
+
+        notificationManager.notify(POPUP_ALERT_NOTIFICATION_ID, notification)
     }
 
     private suspend fun buildInProgressNotificationInternal(data: DomainTimerData): Notification {
@@ -287,6 +351,13 @@ class NotificationArchManager(
         blinkJob?.cancel()
         blinkJob = null
         blinkPhase = false
+
+        if (withActions) {
+            syncPopupLoop(PopupReason.RESUME_READY, RESUME_POPUP_INTERVAL_MS)
+        } else {
+            cancelPopupLoop(PopupReason.RESUME_READY)
+        }
+
         val isFocus = finishedType.isFocus
         val builder =
             NotificationCompat.Builder(context, MAIN_CHANNEL_ID).apply {
@@ -319,6 +390,7 @@ class NotificationArchManager(
     }
 
     fun clearFinishedNotification() {
+        cancelPopupLoop(PopupReason.RESUME_READY)
         notificationManager.cancel(FINISHED_NOTIFICATION_ID)
     }
 
@@ -326,6 +398,7 @@ class NotificationArchManager(
         blinkJob?.cancel()
         blinkJob = null
         blinkPhase = false
+        cancelPopupLoop()
         notificationManager.cancel(IN_PROGRESS_NOTIFICATION_ID)
     }
 
@@ -415,5 +488,8 @@ class NotificationArchManager(
         const val FINISHED_NOTIFICATION_ID = 43
         const val REMINDER_CHANNEL_ID = "goodtime_reminder_notification"
         const val REMINDER_NOTIFICATION_ID = 99
+        const val POPUP_ALERT_NOTIFICATION_ID = 104
+        private const val IDLE_POPUP_INTERVAL_MS = 300_000L
+        private const val RESUME_POPUP_INTERVAL_MS = 120_000L
     }
 }
